@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+      The CAMERA permission implies these features as *required* unless we say otherwise. Scanning
+      also works from gallery imports, so none of them are hard requirements — keeping them optional
+      lets the app install on emulators / devices without a (working) camera.
+    -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!--

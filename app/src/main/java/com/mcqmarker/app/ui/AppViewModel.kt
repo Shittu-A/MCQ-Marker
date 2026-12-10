@@ -183,18 +183,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- Template ----------------
 
-    fun sharePdfTemplate(onFile: (File) -> Unit) {
+    fun sharePdfTemplate(perPage: Int = 1, onFile: (File) -> Unit) {
         val cfg = _editor.value.config()
         viewModelScope.launch {
-            val file = withContext(Dispatchers.Default) { TemplateRenderer.renderPdf(getApplication(), cfg) }
+            val file = withContext(Dispatchers.Default) {
+                TemplateRenderer.renderPdf(getApplication(), cfg, perPage)
+            }
             onFile(file)
         }
     }
 
-    fun sharePdfForTest(testId: Long, onFile: (File) -> Unit) {
+    fun sharePdfForTest(testId: Long, perPage: Int = 1, onFile: (File) -> Unit) {
         viewModelScope.launch {
             val t = repo.getTest(testId) ?: return@launch
-            val file = withContext(Dispatchers.Default) { TemplateRenderer.renderPdf(getApplication(), t.toConfig()) }
+            val file = withContext(Dispatchers.Default) {
+                TemplateRenderer.renderPdf(getApplication(), t.toConfig(), perPage)
+            }
             onFile(file)
         }
     }
@@ -357,8 +361,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exportPdf(testId) { saveFileToDownloads(it, "application/pdf") }
 
     /** Save the printable blank sheet for a test into Downloads. */
-    fun saveTemplateToDownloads(testId: Long) =
-        sharePdfForTest(testId) { saveFileToDownloads(it, "application/pdf") }
+    fun saveTemplateToDownloads(testId: Long, perPage: Int = 1) =
+        sharePdfForTest(testId, perPage) { saveFileToDownloads(it, "application/pdf") }
 
     // ---------------- Editor mutations for the advanced options ----------------
 

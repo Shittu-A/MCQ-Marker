@@ -38,6 +38,7 @@ import com.mcqmarker.app.ui.AppViewModel
 import com.mcqmarker.app.ui.Routes
 import com.mcqmarker.app.ui.components.NoticeCard
 import com.mcqmarker.app.ui.components.SectionTitle
+import com.mcqmarker.app.ui.components.SheetPrintDialog
 import com.mcqmarker.app.ui.components.StepAction
 import com.mcqmarker.app.ui.components.StepScaffold
 import com.mcqmarker.app.util.Files
@@ -50,6 +51,8 @@ fun WizardReviewScreen(vm: AppViewModel, nav: NavController) {
     val config = remember(draft) { draft.config() }
     val layout = remember(draft) { draft.layout() }
     val answered = draft.answerKey.count { it >= 0 }
+
+    var showPrint by remember { mutableStateOf(false) }
 
     // Rendering the page is real work, so it happens once per configuration, off the main thread.
     var preview by remember { mutableStateOf<Bitmap?>(null) }
@@ -67,11 +70,7 @@ fun WizardReviewScreen(vm: AppViewModel, nav: NavController) {
         secondary = StepAction(
             label = "Print sheet",
             enabled = layout.isPrintable,
-            onClick = {
-                vm.sharePdfTemplate { f ->
-                    Files.shareFile(context, f, "application/pdf", "Print answer sheet")
-                }
-            }
+            onClick = { showPrint = true }
         ),
         primary = StepAction(
             label = if (draft.testId == 0L) "Save test" else "Save changes",
@@ -152,6 +151,19 @@ fun WizardReviewScreen(vm: AppViewModel, nav: NavController) {
                 }
             }
         }
+    }
+
+    if (showPrint) {
+        SheetPrintDialog(
+            onDismiss = { showPrint = false },
+            onConfirm = { perPage, toPhone ->
+                showPrint = false
+                vm.sharePdfTemplate(perPage) { f ->
+                    if (toPhone) vm.saveFileToDownloads(f, "application/pdf")
+                    else Files.shareFile(context, f, "application/pdf", "Print answer sheet")
+                }
+            }
+        )
     }
 }
 

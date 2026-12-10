@@ -10,16 +10,39 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.mcqmarker.app"
+        applicationId = "com.mcqmarker.omr"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
+        // Play needs a higher versionCode on every upload; CI supplies its run number.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
         versionName = "1.0"
         vectorDrawables { useSupportLibrary = true }
+        // Keep the same three ABIs whether or not the per-ABI split is active (OpenCV also ships
+        // 32-bit x86, which nothing current needs and which would bloat the universal debug APK).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+
+    // Upload key comes from CI secrets; without them (local builds) release is left unsigned.
+    val keystore = System.getenv("SIGNING_KEYSTORE_PATH")
+    signingConfigs {
+        if (keystore != null) create("release") {
+            storeFile = file(keystore)
+            storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+            keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+            keyPassword = System.getenv("SIGNING_STORE_PASSWORD")
+        }
     }
 
     buildTypes {
+        debug {
+            // Explicit so it's obvious this variant is for testing: debuggable, and its version
+            // name is suffixed so a test build is easy to tell apart on-device / in About.
+            isDebuggable = true
+            isMinifyEnabled = false
+            versionNameSuffix = "-debug"
+        }
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -38,12 +61,19 @@ android {
     buildFeatures {
         compose = true
     }
-    // OpenCV ships native libs for every ABI, which alone makes a universal APK ~150 MB.
-    // Splitting per ABI cuts the installable artifact to ~30 MB. x86_64 is kept for emulators;
-    // x86 is dropped (no current device or emulator image needs 32-bit x86).
+    // OpenCV ships native libs for every ABI, which alone makes a universal APK ~90-150 MB.
+    // Splitting per ABI cuts the installable artifact to ~30-70 MB. x86_64 is kept for emulators
+    // and Windows Subsystem for Android; x86 is dropped (nothing current needs 32-bit x86).
+    //
+    // Debug-only builds skip the split and emit ONE universal `app-debug.apk` that contains every
+    // ABI, so a single file installs on any emulator, phone, or WSA instance without picking the
+    // right architecture. Release keeps the split to stay small.
+    val debugOnlyInvocation = gradle.startParameter.taskNames.let { names ->
+        names.any { it.contains("ebug") } && names.none { it.contains("elease") }
+    }
     splits {
         abi {
-            isEnable = true
+            isEnable = !debugOnlyInvocation
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = false
@@ -66,6 +96,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("com.google.android.play:app-update-ktx:2.1.0")
 
     // Compose
     implementation("androidx.compose.ui:ui")

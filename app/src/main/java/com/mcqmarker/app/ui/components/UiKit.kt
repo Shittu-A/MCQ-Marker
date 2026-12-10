@@ -26,11 +26,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -39,8 +41,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -356,6 +363,66 @@ fun EmptyState(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+/**
+ * "Customize print" chooser for the blank answer sheet: how many copies to tile onto one page,
+ * then whether to keep the PDF on the phone or hand it to another app.
+ *
+ * Each tiled copy keeps its own corner markers, so a cut-out scans exactly like a full-page sheet
+ * — handy for short quizzes where a full A4 per student is wasteful.
+ */
+@Composable
+fun SheetPrintDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (perPage: Int, toPhone: Boolean) -> Unit
+) {
+    var perPage by remember { mutableIntStateOf(1) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Print answer sheet") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Copies of the sheet per page of paper",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1, 2, 4).forEach { n ->
+                        FilterChip(
+                            selected = perPage == n,
+                            onClick = { perPage = n },
+                            label = { Text(if (n == 1) "1" else "$n") }
+                        )
+                    }
+                }
+                Text(
+                    when (perPage) {
+                        2 -> "Two sheets side by side on a landscape page, with a dashed cut line."
+                        4 -> "Four sheets in a 2×2 grid on a portrait page, with dashed cut lines."
+                        else -> "One full A4 sheet per page."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (perPage != 1) {
+                    Text(
+                        "Print at 100% / \"actual size\" — do not let the printer shrink the page, " +
+                            "or the reader's grid won't line up.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { onConfirm(perPage, true) }) { Text("Save to phone") }
+                TextButton(onClick = { onConfirm(perPage, false) }) { Text("Share") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 /** Score colour ramp shared by the dial, the roster and the per-question chips. */

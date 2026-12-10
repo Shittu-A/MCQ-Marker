@@ -9,6 +9,7 @@ package com.mcqmarker.app.ui
  */
 object Routes {
 
+    const val ONBOARDING = "onboarding"
     const val HOME = "home"
 
     // ---- Test wizard (steps 2-4 read the draft held by AppViewModel, so they take no args) ----

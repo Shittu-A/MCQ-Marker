@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import com.mcqmarker.app.model.SheetConfig
@@ -16,6 +17,17 @@ import java.io.File
  */
 object TemplateRenderer {
 
+    /** How many copies of the sheet to tile onto one printed page. */
+    enum class PerPage(val count: Int, val label: String) {
+        ONE(1, "1 per page"),
+        TWO(2, "2 per page"),
+        FOUR(4, "4 per page");
+
+        companion object {
+            fun of(count: Int): PerPage = entries.firstOrNull { it.count == count } ?: ONE
+        }
+    }
+
     /** A preview/print bitmap [pxWidth] pixels wide (height follows the canonical aspect ratio). */
     fun renderBitmap(config: SheetConfig, pxWidth: Int = 1400): Bitmap {
         val scale = pxWidth / SheetLayout.WIDTH
@@ -27,47 +39,117 @@ object TemplateRenderer {
         return bmp
     }
 
-    /** Writes an A4 single-page PDF of the sheet to app cache and returns the file. */
-    fun renderPdf(context: Context, config: SheetConfig): File {
-        // A4 at 72dpi = 595 x 842 pt. Canonical is 1000 x 1414 (same aspect), so scale by width.
-        val pageW = 595
-        val pageH = 842
-        val scale = pageW / SheetLayout.WIDTH
+    /**
+     * Writes an A4 PDF of the sheet to app cache and returns the file.
+     *
+     * [perPage] tiles 1, 2 or 4 identical sheets onto each printed page (a dashed cut guide is
+     * drawn between them). 2-up uses a landscape page with the sheets side by side; 4-up uses a
+     * portrait page in a 2x2 grid. Every tiled sheet keeps its own corner markers, so each cut-out
+     * scans exactly like a full-page sheet.
+     */
+    fun renderPdf(context: Context, config: SheetConfig, perPage: Int = 1): File {
+        val mode = PerPage.of(perPage)
+        // A4 at 72dpi = 595 x 842 pt.
+        val portraitW = 595; val portraitH = 842
         val doc = PdfDocument()
+
+        val (pageW, pageH) = when (mode) {
+            PerPage.TWO -> portraitH to portraitW   // landscape
+            else -> portraitW to portraitH
+        }
         val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, 1).create()
         val page = doc.startPage(pageInfo)
-        draw(page.canvas, SheetLayout(config), scale)
+        val layout = SheetLayout(config)
+
+        val cells = tileRects(mode, pageW.toFloat(), pageH.toFloat())
+        for (cell in cells) {
+            val margin = 10f
+            val innerW = cell.w - margin * 2
+            val innerH = cell.h - margin * 2
+            val s = minOf(innerW / SheetLayout.WIDTH, innerH / SheetLayout.HEIGHT)
+            val offX = cell.x + margin + (innerW - SheetLayout.WIDTH * s) / 2f
+            val offY = cell.y + margin + (innerH - SheetLayout.HEIGHT * s) / 2f
+            page.canvas.save()
+            page.canvas.translate(offX, offY)
+            draw(page.canvas, layout, s)
+            page.canvas.restore()
+        }
+        if (cells.size > 1) drawCutGuides(page.canvas, mode, pageW.toFloat(), pageH.toFloat())
+
         doc.finishPage(page)
 
         val safeTitle = config.title.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40)
-        val file = File(context.cacheDir, "sheet_${safeTitle}_${config.questionCount}q.pdf")
+        val suffix = if (mode == PerPage.ONE) "" else "_${mode.count}up"
+        val file = File(context.cacheDir, "sheet_${safeTitle}_${config.questionCount}q$suffix.pdf")
         file.outputStream().use { doc.writeTo(it) }
         doc.close()
         return file
+    }
+
+    private data class Cell(val x: Float, val y: Float, val w: Float, val h: Float)
+
+    private fun tileRects(mode: PerPage, pageW: Float, pageH: Float): List<Cell> = when (mode) {
+        PerPage.ONE -> listOf(Cell(0f, 0f, pageW, pageH))
+        PerPage.TWO -> {
+            val half = pageW / 2f
+            listOf(Cell(0f, 0f, half, pageH), Cell(half, 0f, half, pageH))
+        }
+        PerPage.FOUR -> {
+            val halfW = pageW / 2f; val halfH = pageH / 2f
+            listOf(
+                Cell(0f, 0f, halfW, halfH), Cell(halfW, 0f, halfW, halfH),
+                Cell(0f, halfH, halfW, halfH), Cell(halfW, halfH, halfW, halfH)
+            )
+        }
+    }
+
+    private fun drawCutGuides(c: Canvas, mode: PerPage, pageW: Float, pageH: Float) {
+        val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(150, 150, 150)
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+            pathEffect = DashPathEffect(floatArrayOf(6f, 5f), 0f)
+        }
+        when (mode) {
+            PerPage.TWO -> c.drawLine(pageW / 2f, 0f, pageW / 2f, pageH, guide)
+            PerPage.FOUR -> {
+                c.drawLine(pageW / 2f, 0f, pageW / 2f, pageH, guide)
+                c.drawLine(0f, pageH / 2f, pageW, pageH / 2f, guide)
+            }
+            PerPage.ONE -> Unit
+        }
     }
 
     private fun draw(c: Canvas, layout: SheetLayout, s: Float) {
         val cfg = layout.config
 
         val marker = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.FILL }
+        // Solid black, and thick enough to print crisp rather than washing out to grey. The OMR
+        // reader only samples the inner 60% of each bubble, so a heavier outline is safe.
         val circle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(60, 60, 60); style = Paint.Style.STROKE; strokeWidth = 1.4f * s
+            color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = (2.1f * s).coerceAtLeast(0.9f)
         }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK; textSize = 26f * s; textAlign = Paint.Align.CENTER; isFakeBoldText = true
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 15f * s; isFakeBoldText = true }
         val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK; textSize = 15f * s; textAlign = Paint.Align.RIGHT
+            color = Color.BLACK; textSize = 15f * s; textAlign = Paint.Align.RIGHT; isFakeBoldText = true
         }
-        // Guide letters are printed very light so the OMR reader's dark-mark cut ignores them.
+        // Guide letters MUST stay lighter than a pen mark or the reader would count them as fill —
+        // so they're kept light grey but bolded, which makes them read clearly on paper without
+        // crossing the reader's dark-mark cut.
         val optPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(205, 205, 205); textSize = 12f * s; textAlign = Paint.Align.CENTER
+            color = Color.rgb(200, 200, 200); textSize = 12f * s; textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
         }
         val digitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(205, 205, 205); textSize = 11f * s; textAlign = Paint.Align.CENTER
+            color = Color.rgb(200, 200, 200); textSize = 11f * s; textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
         }
-        val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(120, 120, 120); textSize = 12f * s }
+        val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(70, 70, 70); textSize = 12f * s; textAlign = Paint.Align.CENTER
+        }
 
         // Corner markers (solid squares centred on marker points).
         val half = layout.markerSize / 2f
@@ -82,7 +164,7 @@ object TemplateRenderer {
         // Handwriting is never machine-read; these exist so a scanned sheet can be identified
         // by eye from the annotated overlay.
         val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(90, 90, 90); style = Paint.Style.STROKE; strokeWidth = 1.2f * s
+            color = Color.rgb(60, 60, 60); style = Paint.Style.STROKE; strokeWidth = 1.5f * s
         }
         for (box in layout.headerBoxes) {
             val label = "${box.label}:"
@@ -141,10 +223,10 @@ object TemplateRenderer {
             }
         }
 
-        // Footer hint.
+        // Footer hint — centred under the grid.
         c.drawText(
             "Fill bubbles completely with a dark pen. Do not cross out. Keep corners visible.",
-            (SheetLayout.MARKER_INSET) * s,
+            (SheetLayout.WIDTH / 2f) * s,
             (SheetLayout.HEIGHT - SheetLayout.MARKER_INSET + 26f) * s,
             hintPaint
         )

@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.mcqmarker.app.ui.AppViewModel
 import com.mcqmarker.app.ui.components.NavTile
+import com.mcqmarker.app.ui.components.SheetPrintDialog
 import com.mcqmarker.app.util.Files
 
 /** The three things this test can turn into a file. */
@@ -77,7 +78,7 @@ fun ExportsScreen(vm: AppViewModel, nav: NavController, testId: Long) {
                 NavTile(
                     icon = Icons.Default.Print,
                     title = "Blank answer sheet",
-                    subtitle = "The A4 PDF students fill in — print or share it",
+                    subtitle = "The PDF students fill in — customize 1, 2 or 4 per page",
                     onClick = { pending = ExportKind.SHEET }
                 )
             }
@@ -131,7 +132,18 @@ fun ExportsScreen(vm: AppViewModel, nav: NavController, testId: Long) {
         }
     }
 
-    pending?.let { kind ->
+    if (pending == ExportKind.SHEET) {
+        SheetPrintDialog(
+            onDismiss = { pending = null },
+            onConfirm = { perPage, toPhone ->
+                pending = null
+                if (toPhone) vm.saveTemplateToDownloads(testId, perPage)
+                else vm.sharePdfForTest(testId, perPage) { f ->
+                    Files.shareFile(context, f, "application/pdf", "Print answer sheet")
+                }
+            }
+        )
+    } else pending?.let { kind ->
         AlertDialog(
             onDismissRequest = { pending = null },
             title = { Text(kind.title) },
@@ -142,7 +154,7 @@ fun ExportsScreen(vm: AppViewModel, nav: NavController, testId: Long) {
                     when (kind) {
                         ExportKind.CSV -> vm.exportCsvToDownloads(testId)
                         ExportKind.REPORT -> vm.exportPdfToDownloads(testId)
-                        ExportKind.SHEET -> vm.saveTemplateToDownloads(testId)
+                        ExportKind.SHEET -> Unit
                     }
                 }) { Text("Save to phone") }
             },
@@ -156,9 +168,7 @@ fun ExportsScreen(vm: AppViewModel, nav: NavController, testId: Long) {
                         ExportKind.REPORT -> vm.exportPdf(testId) { f ->
                             Files.shareFile(context, f, kind.mime, "Export report")
                         }
-                        ExportKind.SHEET -> vm.sharePdfForTest(testId) { f ->
-                            Files.shareFile(context, f, kind.mime, "Print answer sheet")
-                        }
+                        ExportKind.SHEET -> Unit
                     }
                 }) { Text("Share") }
             }

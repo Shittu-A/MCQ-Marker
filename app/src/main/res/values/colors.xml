@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#1565C0</color>
+    <!-- Matches DarkColors.background in ui/theme/Theme.kt so launch → Compose has no flash. -->
+    <color name="window_background">#121317</color>
 </resources>
