@@ -9,6 +9,12 @@ android {
     namespace = "com.mcqmarker.app"
     compileSdk = 35
 
+    // Split only for release APKs: debug wants one universal APK, and an AAB (bundle*) is split
+    // per device by Play itself.
+    val splitAbis = gradle.startParameter.taskNames.let { names ->
+        names.any { it.contains("elease") } && names.none { it.contains("ebug") || it.contains("bundle", true) }
+    }
+
     defaultConfig {
         applicationId = "com.mcqmarker.omr"
         minSdk = 24
@@ -19,7 +25,8 @@ android {
         vectorDrawables { useSupportLibrary = true }
         // Keep the same three ABIs whether or not the per-ABI split is active (OpenCV also ships
         // 32-bit x86, which nothing current needs and which would bloat the universal debug APK).
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        // AGP rejects ndk.abiFilters alongside an active ABI split, so set it only when unsplit.
+        if (!splitAbis) ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     // Upload key comes from CI secrets; without them (local builds) release is left unsigned.
@@ -68,12 +75,9 @@ android {
     // Debug-only builds skip the split and emit ONE universal `app-debug.apk` that contains every
     // ABI, so a single file installs on any emulator, phone, or WSA instance without picking the
     // right architecture. Release keeps the split to stay small.
-    val debugOnlyInvocation = gradle.startParameter.taskNames.let { names ->
-        names.any { it.contains("ebug") } && names.none { it.contains("elease") }
-    }
     splits {
         abi {
-            isEnable = !debugOnlyInvocation
+            isEnable = splitAbis
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = false
