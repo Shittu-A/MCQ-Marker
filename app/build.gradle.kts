@@ -80,7 +80,7 @@ android {
             isEnable = splitAbis
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
-            isUniversalApk = false
+            isUniversalApk = true // one APK that installs on any phone, beside the per-ABI ones
         }
     }
     packaging {
