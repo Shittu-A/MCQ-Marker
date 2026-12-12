@@ -101,6 +101,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.google.android.play:app-update-ktx:2.1.0")
+    // app-update pulls an old Fragment; registerForActivityResult needs >= 1.3 (lintVitalRelease).
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
 
     // Compose
     implementation("androidx.compose.ui:ui")
