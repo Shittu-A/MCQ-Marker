@@ -1,6 +1,7 @@
 package com.mcqmarker.app.omr
 
 import android.graphics.Bitmap
+import com.mcqmarker.app.model.Bubble
 import com.mcqmarker.app.model.Mark
 import com.mcqmarker.app.model.OmrScan
 import com.mcqmarker.app.model.SheetConfig
@@ -9,6 +10,7 @@ import org.opencv.android.Utils
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.MatOfDouble
 import org.opencv.core.MatOfInt
 import org.opencv.core.MatOfPoint
 import org.opencv.core.MatOfPoint2f
@@ -17,8 +19,11 @@ import org.opencv.core.Rect
 import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -58,6 +63,19 @@ object OmrProcessor {
     // print: real markers 0.77-0.91, desk grain and print noise >= 0.94.
     private const val MARKER_CONTRAST_MAX = 0.93
     private const val VERIFY_TOP_N = 20           // best-shaped quads re-checked after warping
+    // Texture allowed in the blank margins after removing lighting: real sheets measured <= 0.010,
+    // quads through background or bubbles >= 0.028.
+    private const val MARGIN_CV_MAX = 0.025
+
+    // Grid self-alignment (see fitGrid). Scores are mean ring darkness minus nearby paper, in grey
+    // levels; a real printed grid scored ~90 on a faint print, a wrong one well under half that.
+    private const val MIN_FIT_SCORE = 20.0
+    private const val FIT_MARGIN = 3.0            // a fit must beat the as-configured grid by this
+    private val RING_RADII = floatArrayOf(0.9f, 1f, 1.1f)
+    private val RING_DIRS = Array(16) { k ->
+        val a = 2 * PI * k / 16
+        floatArrayOf(cos(a).toFloat(), sin(a).toFloat())
+    }
 
     /** Height:width of the rectangle joining the four marker centres on the canonical sheet. */
     private val EXPECTED_RATIO =
@@ -117,10 +135,21 @@ object OmrProcessor {
         val markMask = Mat()
         Imgproc.threshold(flat, markMask, MARK_GRAY_CUT, 255.0, Imgproc.THRESH_BINARY_INV)
 
+        // Slide each block of the configured grid onto the bubbles actually printed, so a sheet
+        // printed with slightly different settings (e.g. an extra header line) still reads right.
+        val dark = Darkness(flat)
+        val answerFit = fitGrid(
+            dark,
+            layout.questionRows.groupBy { it.numberAnchor.x }.values.map { col -> col.map { it.options } }
+        )
+        val rows = layout.questionRows.map { row -> row.copy(options = row.options.map(answerFit::map)) }
+        val idFit = if (layout.idColumns.isEmpty()) null
+        else fitGrid(dark, layout.idColumns.map { col -> col.bubbles.map { listOf(it) } })
+
         // ---- Read answers ----
         val answers = ArrayList<Int>(config.questionCount)
         val optionFill = ArrayList<FloatArray>(config.questionCount)
-        for (row in layout.questionRows) {
+        for (row in rows) {
             val fills = FloatArray(config.optionCount) { o ->
                 val b = row.options[o]
                 fillFraction(markMask, b.cx, b.cy, b.r * SAMPLE_RADIUS_FRAC.toFloat())
@@ -135,7 +164,7 @@ object OmrProcessor {
         val sb = StringBuilder()
         for (col in layout.idColumns) {
             val fills = FloatArray(col.bubbles.size) { v ->
-                val b = col.bubbles[v]
+                val b = idFit!!.map(col.bubbles[v])
                 fillFraction(markMask, b.cx, b.cy, b.r * SAMPLE_RADIUS_FRAC.toFloat())
             }
             val picked = resolve(fills)
@@ -158,7 +187,8 @@ object OmrProcessor {
             answers = answers,
             studentId = sb.toString(),
             optionFill = optionFill,
-            warped = warpedBitmap
+            warped = warpedBitmap,
+            questionRows = rows
         )
     }
 
@@ -199,6 +229,71 @@ object OmrProcessor {
         even.release()
         blur.release()
         return found
+    }
+
+    /** Shift/stretch mapping a configured block of bubbles onto the printed one. */
+    private class GridFit(val dx: Float, val dy: Float, val sy: Float, val y0: Float) {
+        fun map(b: Bubble) = Bubble(b.cx + dx, y0 + (b.cy - y0) * sy + dy, b.r * sy)
+    }
+
+    /** Ink darkness (0 = paper, 255 = black) of the flat-fielded warped sheet, clamped lookups. */
+    private class Darkness(flat: Mat) {
+        val w = flat.cols()
+        val h = flat.rows()
+        private val px = ByteArray(w * h).also { flat.get(0, 0, it) }
+        fun at(x: Float, y: Float): Int =
+            255 - (px[y.toInt().coerceIn(0, h - 1) * w + x.toInt().coerceIn(0, w - 1)].toInt() and 0xff)
+    }
+
+    /** How strongly a printed ring sits where [fit] puts [b]: ring darkness minus nearby paper. */
+    private fun ringScore(d: Darkness, b: Bubble, fit: GridFit): Double {
+        val m = fit.map(b)
+        var ring = 0
+        var paper = 0
+        for (dir in RING_DIRS) {
+            var best = 0
+            for (k in RING_RADII) best = max(best, d.at(m.cx + dir[0] * m.r * k, m.cy + dir[1] * m.r * k))
+            ring += best
+            paper += d.at(m.cx + dir[0] * m.r * 1.6f, m.cy + dir[1] * m.r * 1.6f)
+        }
+        return (ring - paper).toDouble() / RING_DIRS.size
+    }
+
+    /**
+     * Find the shift/stretch that lands a block of the configured grid on the printed bubble
+     * rings. [groups] are vertical stacks (a question column, an id column) of rows of bubbles.
+     *
+     * The grid is periodic, so a fit one row off still matches all but one row. "Phantom" rows one
+     * pitch above and below every stack must land on empty paper, which is what makes the true fit
+     * win by a wide margin rather than a few percent. Falls back to the grid as configured when no
+     * clear printed grid is found.
+     */
+    private fun fitGrid(d: Darkness, groups: List<List<List<Bubble>>>): GridFit {
+        val real = groups.flatMap { it.flatten() }
+        val phantoms = groups.flatMap { rows ->
+            val pitch = if (rows.size >= 2) rows[1][0].cy - rows[0][0].cy else rows[0][0].r * 3f
+            rows.first().map { it.copy(cy = it.cy - pitch) } + rows.last().map { it.copy(cy = it.cy + pitch) }
+        }
+        val y0 = real.minOf { it.cy }
+        fun score(f: GridFit) =
+            real.sumOf { ringScore(d, it, f) } / real.size - phantoms.sumOf { ringScore(d, it, f) } / phantoms.size
+
+        val identity = GridFit(0f, 0f, 1f, y0)
+        val identityScore = score(identity)
+        var best = identity
+        var bestScore = identityScore
+        fun consider(f: GridFit) {
+            val sc = score(f)
+            if (sc > bestScore) { bestScore = sc; best = f }
+        }
+        for (si in 0..20) for (di in -75..75) consider(GridFit(0f, di * 2f, 0.8f + si * 0.02f, y0))
+        val coarse = best
+        for (i in -4..4) for (j in -4..4) {
+            consider(GridFit(0f, coarse.dy + i * 0.5f, coarse.sy + j * 0.005f, y0))
+        }
+        val fine = best
+        for (dx in -20..20) consider(GridFit(dx.toFloat(), fine.dy, fine.sy, y0))
+        return if (bestScore < MIN_FIT_SCORE || bestScore - identityScore < FIT_MARGIN) identity else best
     }
 
     /** Pick the winning option from per-option fill fractions, or BLANK/MULTIPLE. */
@@ -280,20 +375,27 @@ object OmrProcessor {
 
         // Adaptive fallback. Block must be large relative to a marker so its solid interior isn't
         // read as local background; the close then fills any pitting before the shape filters run.
-        val adaptive = Mat()
+        // Lenient first; stricter offsets then cut a faint marker free of the paper grain that a
+        // lenient cut fuses onto it (seen on a low-toner print photographed on a rug).
         val block = ((min(grayBlur.rows(), grayBlur.cols()) / 8) or 1).coerceIn(31, 199)
-        Imgproc.adaptiveThreshold(
-            grayBlur, adaptive, 255.0,
-            Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY_INV,
-            block, 8.0
-        )
-        Imgproc.morphologyEx(
-            adaptive, adaptive, Imgproc.MORPH_CLOSE,
-            Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(11.0, 11.0))
-        )
-        val found = bestQuad(squareCandidates(adaptive, gray, imgArea), gray, imgArea)
-        adaptive.release()
-        return found
+        val closeKernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(11.0, 11.0))
+        for (offset in doubleArrayOf(8.0, 14.0, 20.0)) {
+            val adaptive = Mat()
+            Imgproc.adaptiveThreshold(
+                grayBlur, adaptive, 255.0,
+                Imgproc.ADAPTIVE_THRESH_GAUSSIAN_C, Imgproc.THRESH_BINARY_INV,
+                block, offset
+            )
+            Imgproc.morphologyEx(adaptive, adaptive, Imgproc.MORPH_CLOSE, closeKernel)
+            val found = bestQuad(squareCandidates(adaptive, gray, imgArea), gray, imgArea)
+            adaptive.release()
+            if (found != null) {
+                closeKernel.release()
+                return found
+            }
+        }
+        closeKernel.release()
+        return null
     }
 
     /** A dark, solidly filled, square-ish blob: a possible corner marker. */
@@ -423,10 +525,41 @@ object OmrProcessor {
         val ok = dst.all { p ->
             val c = ringContrast(warped, p.x, p.y, half - 6, half, half + 14)
             c != null && c < MARKER_CONTRAST_MAX
-        }
+        } && marginsAreBlankPaper(warped)
         transform.release()
         warped.release()
         return ok
+    }
+
+    /**
+     * The sheet's outer margins (outside the markers) are blank paper on a real sheet. A quad drawn
+     * through a busy background (a rug, a desk) or a stray blob warps texture into them instead.
+     * Slow lighting gradients are divided out first so a shadow across the page doesn't count.
+     */
+    private fun marginsAreBlankPaper(warped: Mat): Boolean {
+        val f = Mat()
+        warped.convertTo(f, CvType.CV_32F)
+        val bg = Mat()
+        Imgproc.GaussianBlur(f, bg, Size(0.0, 0.0), 25.0)
+        Core.max(bg, Scalar(1.0), bg)
+        Core.divide(f, bg, f)
+        val strips = listOf(
+            Rect(22, 130, 28, 1154), Rect(950, 130, 28, 1154), // left, right
+            Rect(130, 22, 740, 28), Rect(130, 1364, 740, 28)   // top, bottom
+        )
+        val clean = strips.all { r ->
+            val sub = f.submat(r)
+            val mean = MatOfDouble()
+            val sd = MatOfDouble()
+            Core.meanStdDev(sub, mean, sd)
+            val m = mean.toArray()[0]
+            val cv = if (m > 0.0) sd.toArray()[0] / m else Double.MAX_VALUE
+            listOf(sub, mean, sd).forEach { it.release() }
+            cv <= MARGIN_CV_MAX
+        }
+        f.release()
+        bg.release()
+        return clean
     }
 
     /**

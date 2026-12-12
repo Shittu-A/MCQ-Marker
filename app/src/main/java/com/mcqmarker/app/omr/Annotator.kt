@@ -6,7 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import com.mcqmarker.app.model.AnswerKey
 import com.mcqmarker.app.model.Mark
-import com.mcqmarker.app.model.SheetConfig
+import com.mcqmarker.app.model.QuestionRow
 import com.mcqmarker.app.model.SheetLayout
 
 /** Draws a review overlay onto a warped (canonical-size) sheet bitmap. */
@@ -14,11 +14,10 @@ object Annotator {
 
     fun annotate(
         warped: Bitmap,
-        config: SheetConfig,
+        rows: List<QuestionRow>,
         answers: List<Int>,
         key: AnswerKey?
     ): Bitmap {
-        val layout = SheetLayout(config)
         // Warped bitmap is in canonical pixels already; overlay uses the same coordinates.
         val sx = warped.width / SheetLayout.WIDTH
         val sy = warped.height / SheetLayout.HEIGHT
@@ -36,7 +35,7 @@ object Annotator {
             color = Color.rgb(230, 150, 0); style = Paint.Style.STROKE; strokeWidth = 3.5f * sx
         }
 
-        for (row in layout.questionRows) {
+        for (row in rows) {
             val marked = answers.getOrElse(row.index) { Mark.BLANK }
             val correct = key?.answers?.getOrElse(row.index) { Mark.BLANK } ?: Mark.BLANK
             val hasKey = key != null && correct >= 0

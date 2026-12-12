@@ -272,7 +272,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val key = test?.toAnswerKey() ?: AnswerKey(_editor.value.answerKey)
             val graded = Grader.grade(outcome.studentId, outcome.answers, key)
             val annotated = withContext(Dispatchers.Default) {
-                outcome.warped?.let { Annotator.annotate(it, config, outcome.answers, key) }
+                outcome.warped?.let { Annotator.annotate(it, outcome.questionRows, outcome.answers, key) }
             }
             val state = ScanState(outcome, graded, annotated, config, testId, mode)
             _scanState.value = state
