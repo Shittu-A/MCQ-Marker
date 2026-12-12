@@ -2,6 +2,7 @@ package com.mcqmarker.app.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,10 +41,10 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,9 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -70,6 +76,26 @@ import androidx.compose.ui.unit.dp
  * chooser. These pieces are what keep those screens looking like one product — a stepped header,
  * a standard bottom action bar, and tiles that read as "this takes you somewhere".
  */
+
+/**
+ * Liquid-glass surface for chrome that floats over content: a translucent tint, a soft top-down
+ * sheen and a bright hairline rim. Compose can't blur what's behind a view without a new
+ * dependency, so the glass reads through translucency instead.
+ *
+ * [onDark] forces the dark glass regardless of theme, for chrome over the camera feed.
+ */
+@Composable
+fun Modifier.glass(shape: Shape = RoundedCornerShape(28.dp), onDark: Boolean = false): Modifier {
+    val dark = onDark || MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val tint = if (dark) Color(0xFF1C1C1E) else Color.White
+    val fill = if (dark) listOf(0.58f, 0.42f) else listOf(0.82f, 0.66f)
+    val rim = if (dark) listOf(0.30f, 0.06f) else listOf(0.95f, 0.40f)
+    return this
+        .shadow(10.dp, shape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
+        .clip(shape)
+        .background(Brush.verticalGradient(fill.map { tint.copy(alpha = it) }))
+        .border(0.8.dp, Brush.verticalGradient(rim.map { Color.White.copy(alpha = it) }), shape)
+}
 
 /** A button in a [StepScaffold] bottom action bar. */
 data class StepAction(
@@ -98,6 +124,9 @@ fun StepScaffold(
         topBar = {
             Column {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
                     title = {
                         Column {
                             Text(title, style = MaterialTheme.typography.titleLarge)
@@ -119,10 +148,13 @@ fun StepScaffold(
         },
         bottomBar = { ActionBar(primary = primary, secondary = secondary) }
     ) { padding ->
+        // Only the top inset is applied as padding: the list scrolls on underneath the floating
+        // glass action bar, and the bottom content padding keeps its last item reachable above it.
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(top = 16.dp, bottom = 24.dp)
+            contentPadding = PaddingValues(top = 16.dp, bottom = padding.calculateBottomPadding() + 24.dp)
         ) {
             if (subtitle != null) {
                 item(key = "step-subtitle") {
@@ -159,28 +191,35 @@ fun StepBar(step: Int, totalSteps: Int) {
     }
 }
 
-/** Bottom bar used by every stepped screen so "what happens next" never scrolls away. */
+/** Floating glass bar used by every stepped screen so "what happens next" never scrolls away. */
 @Composable
 fun ActionBar(primary: StepAction, secondary: StepAction? = null) {
-    Surface(tonalElevation = 3.dp, shadowElevation = 8.dp) {
+    Box(
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .glass(RoundedCornerShape(34.dp))
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (secondary != null) {
                 OutlinedButton(
                     onClick = secondary.onClick,
                     enabled = secondary.enabled,
-                    modifier = Modifier.weight(1f).height(50.dp)
+                    modifier = Modifier.weight(1f).height(52.dp),
+                    border = null,
+                    // Apple's tinted "secondary" button: accent text on a faint accent fill.
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    )
                 ) { Text(secondary.label) }
             }
             Button(
                 onClick = primary.onClick,
                 enabled = primary.enabled,
-                modifier = Modifier.weight(if (secondary == null) 1f else 1.2f).height(50.dp)
+                modifier = Modifier.weight(if (secondary == null) 1f else 1.2f).height(52.dp)
             ) { Text(primary.label, fontWeight = FontWeight.SemiBold) }
         }
     }
@@ -206,13 +245,14 @@ fun NavTile(
         )
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(14.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // iOS Settings-style badge: white glyph on a solid rounded square.
             Box(
-                Modifier.size(42.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)),
+                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint),
                 contentAlignment = Alignment.Center
-            ) { Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp)) }
+            ) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(21.dp)) }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -427,9 +467,9 @@ fun SheetPrintDialog(
 
 /** Score colour ramp shared by the dial, the roster and the per-question chips. */
 fun scoreColor(percent: Float): Color = when {
-    percent >= 80f -> Color(0xFF2E7D32)
-    percent >= 50f -> Color(0xFFEF6C00)
-    else -> Color(0xFFC62828)
+    percent >= 80f -> Color(0xFF28A745)
+    percent >= 50f -> Color(0xFFF08A00)
+    else -> Color(0xFFE5352B)
 }
 
 /** Circular score gauge — the headline of the result screen. */

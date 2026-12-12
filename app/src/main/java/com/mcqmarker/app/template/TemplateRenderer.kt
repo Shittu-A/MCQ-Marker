@@ -105,9 +105,9 @@ object TemplateRenderer {
 
     private fun drawCutGuides(c: Canvas, mode: PerPage, pageW: Float, pageH: Float) {
         val guide = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(150, 150, 150)
+            color = Color.rgb(90, 90, 90)
             style = Paint.Style.STROKE
-            strokeWidth = 0.8f
+            strokeWidth = 1f
             pathEffect = DashPathEffect(floatArrayOf(6f, 5f), 0f)
         }
         when (mode) {
@@ -124,11 +124,9 @@ object TemplateRenderer {
         val cfg = layout.config
 
         val marker = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.FILL }
-        // Solid black, and thick enough to print crisp rather than washing out to grey. The OMR
-        // reader only samples the inner 60% of each bubble, so a heavier outline is safe.
-        val circle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = (2.1f * s).coerceAtLeast(0.9f)
-        }
+        // Solid black and heavy so it survives toner-saving printers and photocopies (thin lines
+        // came out grey and broken). Width is set per bubble by [bubbleStroke].
+        val circle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.STROKE }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.BLACK; textSize = 26f * s; textAlign = Paint.Align.CENTER; isFakeBoldText = true
         }
@@ -148,7 +146,8 @@ object TemplateRenderer {
             isFakeBoldText = true
         }
         val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(70, 70, 70); textSize = 12f * s; textAlign = Paint.Align.CENTER
+            color = Color.BLACK; textSize = 12f * s; textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
         }
 
         // Corner markers (solid squares centred on marker points).
@@ -164,7 +163,7 @@ object TemplateRenderer {
         // Handwriting is never machine-read; these exist so a scanned sheet can be identified
         // by eye from the annotated overlay.
         val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(60, 60, 60); style = Paint.Style.STROKE; strokeWidth = 1.5f * s
+            color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = (2f * s).coerceAtLeast(1f)
         }
         for (box in layout.headerBoxes) {
             val label = "${box.label}:"
@@ -188,7 +187,7 @@ object TemplateRenderer {
             for (col in layout.idColumns) {
                 for (v in col.bubbles.indices) {
                     val b = col.bubbles[v]
-                    c.drawCircle(b.cx * s, b.cy * s, b.r * s, circle)
+                    c.drawCircle(b.cx * s, b.cy * s, b.r * s, circle.bubbleStroke(b.r, s))
                     c.drawText(
                         col.charset.symbolAt(v).toString(),
                         b.cx * s,
@@ -218,7 +217,7 @@ object TemplateRenderer {
             )
             for (o in row.options.indices) {
                 val b = row.options[o]
-                c.drawCircle(b.cx * s, b.cy * s, b.r * s, circle)
+                c.drawCircle(b.cx * s, b.cy * s, b.r * s, circle.bubbleStroke(b.r, s))
                 c.drawText(('A' + o).toString(), b.cx * s, (b.cy + 4f) * s, optPaint)
             }
         }
@@ -230,5 +229,15 @@ object TemplateRenderer {
             (SheetLayout.HEIGHT - SheetLayout.MARKER_INSET + 26f) * s,
             hintPaint
         )
+    }
+
+    /**
+     * Heavy outline (>= 1pt on paper, so tiny 4-up bubbles still print solid) but never thicker
+     * than half the radius: the ink's inner edge then stays at 75% of the radius, clear of the
+     * reader's 60% sample disk even after camera blur,
+     * so a printed outline can never count as a mark.
+     */
+    private fun Paint.bubbleStroke(r: Float, s: Float): Paint = apply {
+        strokeWidth = (3f * s).coerceAtLeast(1f).coerceAtMost(0.5f * r * s)
     }
 }

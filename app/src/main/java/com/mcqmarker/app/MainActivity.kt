@@ -1,9 +1,7 @@
 package com.mcqmarker.app
 
-import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
@@ -71,10 +69,7 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("app", MODE_PRIVATE)
         val start = if (prefs.getBoolean("onboarded", false)) Routes.HOME else Routes.ONBOARDING
 
-        // Dark-only app: pin the system bars to dark (light icons) so they never render for a
-        // light theme the rest of the app doesn't use.
-        val darkBars = SystemBarStyle.dark(Color.TRANSPARENT)
-        enableEdgeToEdge(statusBarStyle = darkBars, navigationBarStyle = darkBars)
+        enableEdgeToEdge() // bar icons follow the system light/dark setting, like the theme
         setContent {
             MCQMarkerTheme {
                 val vm: AppViewModel = viewModel()

@@ -9,6 +9,7 @@ import org.opencv.android.Utils
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.MatOfInt
 import org.opencv.core.MatOfPoint
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
@@ -18,6 +19,7 @@ import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Fully on-device OMR reader. Given a photo of a sheet produced by [TemplateRenderer] and its
@@ -52,6 +54,10 @@ object OmrProcessor {
     private const val QUAD_MIN_AREA_FRAC = 0.03   // the sheet must occupy a real part of the frame
     private const val QUAD_RATIO_MIN = 0.85
     private const val QUAD_RATIO_MAX = 2.7
+    // A marker must be clearly darker than the paper right around it. Measured on a faint, patchy
+    // print: real markers 0.77-0.91, desk grain and print noise >= 0.94.
+    private const val MARKER_CONTRAST_MAX = 0.93
+    private const val VERIFY_TOP_N = 20           // best-shaped quads re-checked after warping
 
     /** Height:width of the rectangle joining the four marker centres on the canonical sheet. */
     private val EXPECTED_RATIO =
@@ -77,15 +83,8 @@ object OmrProcessor {
 
         val gray = Mat()
         Imgproc.cvtColor(work, gray, Imgproc.COLOR_RGBA2GRAY)
-        // Even out the lighting *before* thresholding: CLAHE lifts local contrast so a strong
-        // shadow/glare gradient across the page no longer defeats the global Otsu cut used for
-        // marker detection. (See findMarkerCenters for the adaptive-threshold fallback.)
-        val even = Mat()
-        applyClahe(gray, even)
-        val blur = Mat()
-        Imgproc.GaussianBlur(even, blur, Size(5.0, 5.0), 0.0)
 
-        val corners = findMarkerCenters(blur)
+        val corners = locate(gray)
             ?: return OmrScan.failure(
                 "Couldn't find the 4 corner markers. Make sure the whole sheet is visible, " +
                     "flat, and well lit."
@@ -150,7 +149,7 @@ object OmrProcessor {
 
         // Release native memory.
         listOf(
-            rgba, work, gray, even, blur, warpedRgba, warpedGray, warpedEven, flat, markMask, transform
+            rgba, work, gray, warpedRgba, warpedGray, warpedEven, flat, markMask, transform
         ).forEach { it.release() }
 
         return OmrScan(
@@ -161,6 +160,45 @@ object OmrProcessor {
             optionFill = optionFill,
             warped = warpedBitmap
         )
+    }
+
+    /**
+     * Live-camera check: the four marker centres (TL, TR, BR, BL) as x,y fractions of [source]'s
+     * width/height, or null when the sheet isn't fully and reliably in view.
+     */
+    fun locateMarkers(source: Bitmap, maxDim: Double = 1280.0): FloatArray? {
+        val rgba = Mat()
+        Utils.bitmapToMat(source, rgba)
+        val full = Mat()
+        Imgproc.cvtColor(rgba, full, Imgproc.COLOR_RGBA2GRAY)
+        val scale = min(1.0, maxDim / max(full.cols(), full.rows()).toDouble())
+        val gray = Mat()
+        if (scale < 1.0) Imgproc.resize(full, gray, Size(), scale, scale, Imgproc.INTER_AREA)
+        else full.copyTo(gray)
+        val pts = locate(gray)
+        val out = pts?.let {
+            FloatArray(8) { i ->
+                if (i % 2 == 0) (it[i / 2].x / gray.cols()).toFloat()
+                else (it[i / 2].y / gray.rows()).toFloat()
+            }
+        }
+        listOf(rgba, full, gray).forEach { it.release() }
+        return out
+    }
+
+    /** Marker centres in [gray]'s pixel space, ordered TL, TR, BR, BL; null if not found. */
+    private fun locate(gray: Mat): Array<Point>? {
+        // Even out the lighting *before* thresholding: CLAHE lifts local contrast so a strong
+        // shadow/glare gradient across the page no longer defeats the global Otsu cut used for
+        // marker detection. (See findMarkerCenters for the adaptive-threshold fallback.)
+        val even = Mat()
+        applyClahe(gray, even)
+        val blur = Mat()
+        Imgproc.GaussianBlur(even, blur, Size(5.0, 5.0), 0.0)
+        val found = findMarkerCenters(blur, gray)
+        even.release()
+        blur.release()
+        return found
     }
 
     /** Pick the winning option from per-option fill fractions, or BLANK/MULTIPLE. */
@@ -231,12 +269,12 @@ object OmrProcessor {
      * when one corner sits in deep shadow and another in glare, where a single global cut cannot
      * hold all four markers at once.
      */
-    private fun findMarkerCenters(grayBlur: Mat): Array<Point>? {
+    private fun findMarkerCenters(grayBlur: Mat, gray: Mat): Array<Point>? {
         val imgArea = grayBlur.rows().toDouble() * grayBlur.cols()
 
         val otsu = Mat()
         Imgproc.threshold(grayBlur, otsu, 0.0, 255.0, Imgproc.THRESH_BINARY_INV or Imgproc.THRESH_OTSU)
-        val fromOtsu = bestQuad(squareCandidates(otsu, imgArea), imgArea)
+        val fromOtsu = bestQuad(squareCandidates(otsu, gray, imgArea), gray, imgArea)
         otsu.release()
         if (fromOtsu != null) return fromOtsu
 
@@ -253,18 +291,19 @@ object OmrProcessor {
             adaptive, adaptive, Imgproc.MORPH_CLOSE,
             Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(11.0, 11.0))
         )
-        val found = bestQuad(squareCandidates(adaptive, imgArea), imgArea)
+        val found = bestQuad(squareCandidates(adaptive, gray, imgArea), gray, imgArea)
         adaptive.release()
         return found
     }
 
     /** A dark, solidly filled, square-ish blob: a possible corner marker. */
     private data class SquareBlob(
-        val cx: Double, val cy: Double, val area: Double, val side: Double
+        val cx: Double, val cy: Double, val area: Double, val side: Double, val contrast: Double
     )
 
     /**
-     * Every square-ish solid blob in a binary image, largest first (capped at [MAX_CANDIDATES]).
+     * Every square-ish solid blob in a binary image that is clearly darker than its surroundings,
+     * darkest first (capped at [MAX_CANDIDATES]).
      *
      * Size is deliberately judged in *pixels*, not as a fraction of the frame: the camera sees a
      * wider field than the sheet fills, so a marker can sit well under a thousandth of the frame
@@ -275,10 +314,11 @@ object OmrProcessor {
      * threshold makes the background one big blob with the sheet as a hole inside it, which nests
      * the markers a level down where an external-only retrieval never sees them.
      */
-    private fun squareCandidates(binIn: Mat, imgArea: Double): List<SquareBlob> {
+    private fun squareCandidates(binIn: Mat, gray: Mat, imgArea: Double): List<SquareBlob> {
+        // Open, not close: a faint marker touching print or the sheet edge must be cut free of it.
         val bin = binIn.clone()
         Imgproc.morphologyEx(
-            bin, bin, Imgproc.MORPH_CLOSE,
+            bin, bin, Imgproc.MORPH_OPEN,
             Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
         )
 
@@ -291,27 +331,59 @@ object OmrProcessor {
             val area = Imgproc.contourArea(cnt)
             if (area < imgArea * MARKER_MIN_AREA_FRAC || area > imgArea * MARKER_MAX_AREA_FRAC) continue
 
-            val c2f = MatOfPoint2f(*cnt.toArray())
-            val peri = Imgproc.arcLength(c2f, true)
-            val approx = MatOfPoint2f()
-            Imgproc.approxPolyDP(c2f, approx, 0.045 * peri, true)
-            if (approx.total() != 4L) continue
-            val approxPts = MatOfPoint(*approx.toArray())
-            if (!Imgproc.isContourConvex(approxPts)) continue
-
-            val rect = Imgproc.boundingRect(approxPts)
-            if (min(rect.width, rect.height) < MARKER_MIN_SIDE_PX) continue
-            val ar = rect.width.toDouble() / rect.height
-            if (ar < 0.55 || ar > 1.8) continue
-            if (area / (rect.width.toDouble() * rect.height) < 0.70) continue // solidly filled
+            // Shape is judged loosely (rotated box + solidity) rather than demanding a clean
+            // 4-corner polygon: a patchy, low-toner print gives ragged marker outlines.
+            val rr = Imgproc.minAreaRect(MatOfPoint2f(*cnt.toArray()))
+            val w = rr.size.width
+            val h = rr.size.height
+            if (min(w, h) < MARKER_MIN_SIDE_PX) continue
+            if (w / h < 0.5 || w / h > 2.0) continue
+            if (area / (w * h) < 0.60) continue
+            val hullIdx = MatOfInt()
+            Imgproc.convexHull(cnt, hullIdx)
+            val pts = cnt.toArray()
+            val hullArea = Imgproc.contourArea(MatOfPoint(*hullIdx.toArray().map { pts[it] }.toTypedArray()))
+            hullIdx.release()
+            if (hullArea <= 0.0 || area / hullArea < 0.80) continue
 
             val m = Imgproc.moments(cnt)
             if (m.m00 == 0.0) continue
-            blobs.add(
-                SquareBlob(m.m10 / m.m00, m.m01 / m.m00, area, (rect.width + rect.height) / 2.0)
-            )
+            val cx = m.m10 / m.m00
+            val cy = m.m01 / m.m00
+            val side = sqrt(w * h)
+            val contrast = ringContrast(gray, cx, cy, 0.3 * side, 0.5 * side, side) ?: continue
+            if (contrast > MARKER_CONTRAST_MAX) continue
+            blobs.add(SquareBlob(cx, cy, area, side, contrast))
         }
-        return blobs.sortedByDescending { it.area }.take(MAX_CANDIDATES)
+        return blobs.sortedBy { it.contrast }.take(MAX_CANDIDATES)
+    }
+
+    /**
+     * Mean of the box of half-size [inner] divided by the mean of the ring between half-sizes
+     * [gap] and [outer], all centred on ([cx],[cy]). Below 1 means darker than its surroundings.
+     */
+    private fun ringContrast(
+        gray: Mat, cx: Double, cy: Double, inner: Double, gap: Double, outer: Double
+    ): Double? {
+        val (si, ni) = boxSum(gray, cx, cy, inner)
+        val (sg, ng) = boxSum(gray, cx, cy, gap)
+        val (so, no) = boxSum(gray, cx, cy, outer)
+        if (ni == 0 || no <= ng) return null
+        val ring = (so - sg) / (no - ng)
+        return if (ring <= 0.0) null else (si / ni) / ring
+    }
+
+    /** Pixel sum and count of the square of half-size [half] around ([cx],[cy]), clipped. */
+    private fun boxSum(gray: Mat, cx: Double, cy: Double, half: Double): Pair<Double, Int> {
+        val x0 = max(0, (cx - half).toInt())
+        val y0 = max(0, (cy - half).toInt())
+        val x1 = min(gray.cols(), (cx + half).toInt() + 1)
+        val y1 = min(gray.rows(), (cy + half).toInt() + 1)
+        if (x1 <= x0 || y1 <= y0) return 0.0 to 0
+        val roi = gray.submat(Rect(x0, y0, x1 - x0, y1 - y0))
+        val sum = Core.sumElems(roi).`val`[0]
+        roi.release()
+        return sum to (x1 - x0) * (y1 - y0)
     }
 
     /**
@@ -324,21 +396,37 @@ object OmrProcessor {
      * The winner is the best-shaped one - scoring on shape rather than raw size is what stops one
      * stray square elsewhere in the photo from dragging a corner off the sheet.
      */
-    private fun bestQuad(cands: List<SquareBlob>, imgArea: Double): Array<Point>? {
+    private fun bestQuad(cands: List<SquareBlob>, gray: Mat, imgArea: Double): Array<Point>? {
         if (cands.size < 4) return null
-        var best: Array<Point>? = null
-        var bestScore = 0.0
+        val scored = ArrayList<Pair<Array<Point>, Double>>()
         val n = cands.size
         for (a in 0 until n - 3) for (b in a + 1 until n - 2)
             for (c in b + 1 until n - 1) for (d in c + 1 until n) {
-                val scored = scoreQuad(listOf(cands[a], cands[b], cands[c], cands[d]), imgArea)
-                    ?: continue
-                if (scored.second > bestScore) {
-                    bestScore = scored.second
-                    best = scored.first
-                }
+                scoreQuad(listOf(cands[a], cands[b], cands[c], cands[d]), imgArea)?.let { scored.add(it) }
             }
-        return best
+        // A plausible shape is not proof: a wrong quad warps desk into the sheet frame and grades
+        // garbage. Accept only one whose warped corners really show dark squares on paper.
+        return scored.sortedByDescending { it.second }.take(VERIFY_TOP_N)
+            .firstOrNull { markersVerified(it.first, gray) }?.first
+    }
+
+    /** Warp [gray] by the candidate corners and check each canonical marker spot is dark on paper. */
+    private fun markersVerified(pts: Array<Point>, gray: Mat): Boolean {
+        val w = SheetLayout.WIDTH.toDouble()
+        val h = SheetLayout.HEIGHT.toDouble()
+        val i = SheetLayout.MARKER_INSET.toDouble()
+        val dst = arrayOf(Point(i, i), Point(w - i, i), Point(w - i, h - i), Point(i, h - i))
+        val transform = Imgproc.getPerspectiveTransform(MatOfPoint2f(*pts), MatOfPoint2f(*dst))
+        val warped = Mat()
+        Imgproc.warpPerspective(gray, warped, transform, Size(w, h))
+        val half = SheetLayout.MARKER_SIZE / 2.0
+        val ok = dst.all { p ->
+            val c = ringContrast(warped, p.x, p.y, half - 6, half, half + 14)
+            c != null && c < MARKER_CONTRAST_MAX
+        }
+        transform.release()
+        warped.release()
+        return ok
     }
 
     /**

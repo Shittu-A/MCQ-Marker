@@ -103,31 +103,31 @@ fun HomeScreen(vm: AppViewModel, nav: NavController) {
     }
 }
 
-/** App title plus the two numbers a teacher actually cares about at a glance. */
+/** iOS-style large title, then the two numbers a teacher actually cares about at a glance. */
 @Composable
 private fun Hero(tests: List<TestWithStats>) {
     val graded = tests.sumOf { it.resultCount }
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Text("MCQ Marker", style = MaterialTheme.typography.displaySmall)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "Print bubble sheets, scan them with the camera, grade offline.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-    ) {
-        Column(Modifier.padding(20.dp)) {
-            Text(
-                "MCQ Marker",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Print bubble sheets, scan them with the camera, grade offline.",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            if (tests.isNotEmpty()) {
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        if (tests.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
                     StatBlock("${tests.size}", "tests")
                     StatBlock("$graded", "sheets graded")
                 }
