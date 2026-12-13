@@ -16,7 +16,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # The repo has no gradle-wrapper.jar; AGP 8.7.3 needs Gradle 8.x (9.x breaks it).
+      # The repo has no gradle-wrapper.jar; AGP 8.9.1 needs Gradle 8.x (9.x breaks it).
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.14.3

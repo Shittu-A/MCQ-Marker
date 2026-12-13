@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.mcqmarker.app"
-    compileSdk = 35
+    compileSdk = 36
 
     // Split only for release APKs: debug wants one universal APK, and an AAB (bundle*) is split
     // per device by Play itself.
@@ -18,7 +18,7 @@ android {
     defaultConfig {
         applicationId = "com.mcqmarker.omr"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         // Play needs a higher versionCode on every upload; CI supplies its run number.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 1
         versionName = "1.0"
